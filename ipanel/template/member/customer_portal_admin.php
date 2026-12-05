@@ -37,6 +37,58 @@ if (!function_exists('cp_admin_msg')) {
     }
 }
 
+/** Render audit labels using the active iPanel language dictionary. */
+if (!function_exists('cp_admin_audit_label')) {
+    function cp_admin_audit_label($kind, $value): string
+    {
+        $code = strtoupper(trim((string)$value));
+        $prefix = $kind === 'action' ? 'cp_audit_action_' : 'cp_audit_entity_';
+        $key = $prefix . strtolower($code);
+        if (isset(_lang[$key]) && (string)_lang[$key] !== '') {
+            return (string)_lang[$key];
+        }
+        return (string)$value;
+    }
+}
+if (!function_exists('cp_admin_audit_role_label')) {
+    function cp_admin_audit_role_label($role): string
+    {
+        $roles = [
+            'ADMIN' => 'cp_role_admin',
+            'MANAGER' => 'cp_role_manager',
+            'EXPERT' => 'cp_role_expert',
+            'INTEK_ADMIN' => 'cp_role_intek_admin'
+        ];
+        $code = strtoupper(trim((string)$role));
+        $key = $roles[$code] ?? '';
+        return $key !== '' && isset(_lang[$key]) ? (string)_lang[$key] : (string)$role;
+    }
+}
+if (!function_exists('cp_admin_audit_date')) {
+    function cp_admin_audit_date($value): string
+    {
+        $raw = trim((string)$value);
+        if ($raw === '') {
+            return '';
+        }
+        // DateConverter is the same formatter already used by other iPanel pages.
+        $lang = isset($GLOBALS['adminLanguage']) ? strtolower((string)$GLOBALS['adminLanguage']) : 'fa';
+        if ($lang !== 'fa') {
+            return $raw;
+        }
+        if (!class_exists('DateConverter')) {
+            return $raw;
+        }
+        try {
+            $config = Configuration::getInstance();
+            $converter = new DateConverter($raw, $config->getNowLanguage('a'));
+            return (string)$converter->convertToShamsi();
+        } catch (Throwable $ex) {
+            return $raw;
+        }
+    }
+}
+
 $selectedCompany = null;
 foreach ($cpCompanies as $companyRow) {
     if ((int)$companyRow['id'] === (int)$selectedCompanyId) {
@@ -472,7 +524,7 @@ $permissionLabels = [
                     <label class="form-label"><?php echo _lang['role']; ?></label>
                     <select class="form-select" name="audit_role">
                         <option value=""><?php echo _lang['select']; ?></option>
-                        <?php foreach (['ADMIN'=>_lang['cp_role_admin'],'MANAGER'=>_lang['cp_role_manager'],'EXPERT'=>_lang['cp_role_expert'],'INTEK_ADMIN'=>'INTEK Admin'] as $auditRole=>$auditRoleLabel): ?>
+                        <?php foreach (['ADMIN'=>_lang['cp_role_admin'],'MANAGER'=>_lang['cp_role_manager'],'EXPERT'=>_lang['cp_role_expert'],'INTEK_ADMIN'=>(_lang['cp_role_intek_admin'] ?? 'INTEK Admin')] as $auditRole=>$auditRoleLabel): ?>
                             <option value="<?php echo cp_admin_e($auditRole); ?>" <?php echo strtoupper((string)$cpAuditFilters['role'])===$auditRole?'selected':''; ?>><?php echo cp_admin_e($auditRoleLabel); ?></option>
                         <?php endforeach; ?>
                     </select>
@@ -491,7 +543,7 @@ $permissionLabels = [
                     <select class="form-select" name="audit_action">
                         <option value=""><?php echo _lang['select']; ?></option>
                         <?php foreach ($cpAuditActions as $auditAction): ?>
-                            <option value="<?php echo cp_admin_e($auditAction); ?>" <?php echo (string)$cpAuditFilters['action']===(string)$auditAction?'selected':''; ?>><?php echo cp_admin_e($auditAction); ?></option>
+                            <option value="<?php echo cp_admin_e($auditAction); ?>" <?php echo (string)$cpAuditFilters['action']===(string)$auditAction?'selected':''; ?>><?php echo cp_admin_e(cp_admin_audit_label('action', $auditAction)); ?></option>
                         <?php endforeach; ?>
                     </select>
                 </div>
@@ -505,13 +557,13 @@ $permissionLabels = [
                     <?php foreach ($cpAdminAudit as $auditRow): ?>
                         <tr>
                             <td><?php echo (int)$auditRow['id']; ?></td>
-                            <td class="text-nowrap"><?php echo cp_admin_e($auditRow['created_at']); ?></td>
+                            <td class="text-nowrap"><?php echo cp_admin_e(cp_admin_audit_date($auditRow['created_at'])); ?></td>
                             <td><?php echo cp_admin_e($auditRow['company_name'] ?: '#'.$auditRow['company_id']); ?></td>
                             <td><?php echo cp_admin_e($auditRow['section_name'] ?: '-'); ?></td>
                             <td><?php echo cp_admin_e($auditRow['actor_name']); ?><?php if (!empty($auditRow['target_user_name'])): ?><div class="text-muted small">→ <?php echo cp_admin_e($auditRow['target_user_name']); ?></div><?php endif; ?></td>
-                            <td><span class="cp-role"><?php echo cp_admin_e($auditRow['actor_role']); ?></span></td>
-                            <td><strong><?php echo cp_admin_e($auditRow['action_type']); ?></strong></td>
-                            <td><?php echo cp_admin_e($auditRow['entity_type']); ?><?php echo $auditRow['entity_id']!==null?' #'.(int)$auditRow['entity_id']:''; ?></td>
+                            <td><span class="cp-role"><?php echo cp_admin_e(cp_admin_audit_role_label($auditRow['actor_role'])); ?></span></td>
+                            <td><strong><?php echo cp_admin_e(cp_admin_audit_label('action', $auditRow['action_type'])); ?></strong></td>
+                            <td><?php echo cp_admin_e(cp_admin_audit_label('entity', $auditRow['entity_type'])); ?><?php echo $auditRow['entity_id']!==null?' #'.(int)$auditRow['entity_id']:''; ?></td>
                             <td><?php if (!empty($auditRow['new_data']) || !empty($auditRow['old_data'])): ?><details><summary><?php echo _lang['view']; ?></summary><?php if (!empty($auditRow['old_data'])): ?><div class="cp-audit-json mt-2"><strong>OLD</strong> <?php echo cp_admin_e($auditRow['old_data']); ?></div><?php endif; ?><?php if (!empty($auditRow['new_data'])): ?><div class="cp-audit-json mt-1"><strong>NEW</strong> <?php echo cp_admin_e($auditRow['new_data']); ?></div><?php endif; ?></details><?php else: ?>-<?php endif; ?></td>
                         </tr>
                     <?php endforeach; ?>
