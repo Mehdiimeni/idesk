@@ -594,3 +594,34 @@ body.intek-admin-workspace:is([data-bs-theme="dark"],[data-layout-color="dark"])
   body.intek-admin-workspace .content-page .content-page > .content > .container-fluid {padding-inline:12px !important;}
   body.intek-admin-workspace .content-page :is(.page-title-box,.dashboard-hero) {padding:16px !important;}
 }
+
+/* ===========================================================
+   Ticket page header / breadcrumb contrast fix (2026-12-07)
+   Keep the gradient; prevent invisible blue-on-blue links.
+   =========================================================== */
+body.intek-admin-workspace .content-page .page-title-box .page-title-right,
+body.intek-admin-workspace .content-page .page-title-box .breadcrumb,
+body.intek-admin-workspace .content-page .page-title-box .breadcrumb-item,
+body.intek-admin-workspace .content-page .page-title-box .breadcrumb-item.active,
+body.intek-admin-workspace .content-page .page-title-box .breadcrumb-item a,
+body.intek-admin-workspace .content-page .page-title-box .breadcrumb-item a:visited {
+    color: #ffffff !important;
+    background: transparent !important;
+    opacity: 1 !important;
+    text-shadow: 0 1px 2px rgba(0,0,0,.22);
+}
+body.intek-admin-workspace .content-page .page-title-box .breadcrumb-item + .breadcrumb-item::before {
+    color: rgba(255,255,255,.82) !important;
+    opacity: 1 !important;
+}
+body.intek-admin-workspace .content-page .page-title-box .breadcrumb-item a:hover,
+body.intek-admin-workspace .content-page .page-title-box .breadcrumb-item a:focus-visible {
+    color: #fff !important;
+    text-decoration: underline !important;
+    text-underline-offset: 3px;
+}
+body.intek-admin-workspace .content-page .page-title-box .breadcrumb-item a:focus-visible {
+    outline: 2px solid #fff;
+    outline-offset: 3px;
+    border-radius: 3px;
+}
