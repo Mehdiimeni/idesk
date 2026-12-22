@@ -531,15 +531,9 @@ $statusDescriptionFormatter = static function ($description) use ($statusDescrip
                                     </div>
 
                                     <div class="ticket-description">
-
                                         <?php
-                                        echo nl2br(
-                                            htmlspecialchars(
-                                                html_entity_decode($ticketDetail['ticket_description'], ENT_QUOTES | ENT_HTML5, 'UTF-8'),
-                                                ENT_QUOTES | ENT_SUBSTITUTE,
-                                                'UTF-8'
-                                            )
-                                        );
+                                        require_once dirname(__DIR__, 2) . '/lib/ticket_rich_description.php';
+                                        echo iwebRenderTicketDescription($ticketDetail['ticket_description']);
                                         ?>
                                     </div>
 

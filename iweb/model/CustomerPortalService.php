@@ -476,6 +476,70 @@ class CustomerPortalService
         return $rows;
     }
 
+    /** Normalize user identifiers for company-scoped duplicate checks. */
+    private function normalizePortalIdentity(string $value, string $kind): string
+    {
+        $value = trim($value);
+        if ($kind === 'mobile') {
+            $digits = preg_replace('/[^0-9]/', '', strtr($value, ['۰'=>'0','۱'=>'1','۲'=>'2','۳'=>'3','۴'=>'4','۵'=>'5','۶'=>'6','۷'=>'7','۸'=>'8','۹'=>'9','٠'=>'0','١'=>'1','٢'=>'2','٣'=>'3','٤'=>'4','٥'=>'5','٦'=>'6','٧'=>'7','٨'=>'8','٩'=>'9']));
+            if (strlen($digits) === 12 && substr($digits, 0, 2) === '98') $digits = '0' . substr($digits, 2);
+            if (strlen($digits) === 10 && $digits[0] === '9') $digits = '0' . $digits;
+            if (strlen($digits) === 14 && substr($digits, 0, 4) === '0098') $digits = '0' . substr($digits, 4);
+            return $digits;
+        }
+        $value = str_replace(["\xE2\x80\x8C", "\xE2\x80\x8D", "\xC2\xA0", 'ي','ك'], ['','',' ','ی','ک'], $value);
+        $value = preg_replace('/\s+/u', ' ', $value);
+        return mb_strtolower(trim($value), 'UTF-8');
+    }
+
+    /** Serialize create/edit operations per company, avoiding concurrent duplicate writes. */
+    private function lockPortalCompanyForUserChange(int $companyId): void
+    {
+        $stmt = $this->conn->prepare('SELECT id FROM company_profiles WHERE id=? FOR UPDATE');
+        if (!$stmt) throw new RuntimeException('USER_VALIDATION_FAILED');
+        $stmt->bind_param('i', $companyId);
+        $stmt->execute();
+        $found = $stmt->get_result()->fetch_assoc();
+        $stmt->close();
+        if (!$found) throw new RuntimeException('USER_VALIDATION_FAILED');
+    }
+
+    /** Check every company member, including inactive and legacy users without portal profile. */
+    private function assertUniquePortalUserIdentity(int $companyId, int $excludeUserId, string $name, string $email, string $mobile): void
+    {
+        $wantName = $this->normalizePortalIdentity($name, 'name');
+        $wantEmail = $this->normalizePortalIdentity($email, 'email');
+        $wantMobile = $mobile === '' ? '' : $this->normalizePortalIdentity($mobile, 'mobile');
+        $stmt = $this->conn->prepare('SELECT DISTINCT u.id,u.name,u.email,u.mobile FROM users u LEFT JOIN units un ON un.id=u.unit_id LEFT JOIN iweb_customer_portal_user_profiles p ON p.user_id=u.id WHERE (un.company_id=? OR p.company_id=?) AND u.id<>?');
+        if (!$stmt) throw new RuntimeException('USER_VALIDATION_FAILED');
+        $stmt->bind_param('iii', $companyId, $companyId, $excludeUserId);
+        if (!$stmt->execute()) { $stmt->close(); throw new RuntimeException('USER_VALIDATION_FAILED'); }
+        $result = $stmt->get_result();
+        while ($row = $result->fetch_assoc()) {
+            if ($wantName === $this->normalizePortalIdentity((string)$row['name'], 'name')) {
+                $stmt->close();
+                throw new RuntimeException('USER_NAME_EXISTS_IN_COMPANY');
+            }
+            if ($wantEmail === $this->normalizePortalIdentity((string)$row['email'], 'email')) {
+                $stmt->close();
+                throw new RuntimeException('USER_EMAIL_EXISTS');
+            }
+            if ($wantMobile !== '' && $wantMobile === $this->normalizePortalIdentity((string)($row['mobile'] ?? ''), 'mobile')) {
+                $stmt->close();
+                throw new RuntimeException('USER_MOBILE_EXISTS_IN_COMPANY');
+            }
+        }
+        $stmt->close();
+        // Email is used for login across all companies; keep the legacy global uniqueness rule.
+        $stmt = $this->conn->prepare('SELECT id FROM users WHERE LOWER(TRIM(email))=? AND id<>? LIMIT 1');
+        if (!$stmt) throw new RuntimeException('USER_VALIDATION_FAILED');
+        $stmt->bind_param('si', $wantEmail, $excludeUserId);
+        $stmt->execute();
+        $exists = (bool)$stmt->get_result()->fetch_assoc();
+        $stmt->close();
+        if ($exists) throw new RuntimeException('USER_EMAIL_EXISTS');
+    }
+
     public function createPortalUser(array $context, array $data): int
     {
         $role = strtoupper(trim((string) ($data['portal_role'] ?? '')));
@@ -537,14 +601,8 @@ class CustomerPortalService
 
         $this->conn->begin_transaction();
         try {
-            $check = $this->conn->prepare("SELECT id FROM users WHERE email = ? LIMIT 1");
-            $check->bind_param('s', $email);
-            $check->execute();
-            $exists = $check->get_result()->num_rows > 0;
-            $check->close();
-            if ($exists) {
-                throw new RuntimeException('USER_EMAIL_EXISTS');
-            }
+            $this->lockPortalCompanyForUserChange((int)$context['company_id']);
+            $this->assertUniquePortalUserIdentity((int)$context['company_id'], 0, $name, $email, $mobile);
 
             $passwordHash = password_hash($password, PASSWORD_DEFAULT);
             $legacyRole = 'member';
@@ -576,6 +634,7 @@ class CustomerPortalService
             $this->auditUser($context, 'USER_CREATED', 'USER', $newUserId, $newUserId, null, [
                 'name' => $name,
                 'email' => $email,
+                'mobile' => $mobile,
                 'portal_role' => $role,
                 'section_id' => $sectionId,
             ], $sectionId);
@@ -598,6 +657,7 @@ class CustomerPortalService
         $companyId = (int) $context['company_id'];
         $this->conn->begin_transaction();
         try {
+            $this->lockPortalCompanyForUserChange($companyId);
             // Lock the target first; a company/role change racing with this edit must not bypass scope.
             $stmt = $this->conn->prepare("
                 SELECT p.section_id, p.portal_role, p.is_active AS profile_active, u.name, u.email, u.mobile, u.status, u.unit_id, u.rbac_id
@@ -624,14 +684,7 @@ class CustomerPortalService
                 throw new RuntimeException('INVALID_USER_DATA');
             }
 
-            $stmt = $this->conn->prepare("SELECT id FROM users WHERE email=? AND id<>? LIMIT 1");
-            $stmt->bind_param('si', $email, $targetUserId);
-            $stmt->execute();
-            $exists = $stmt->get_result()->num_rows > 0;
-            $stmt->close();
-            if ($exists) {
-                throw new RuntimeException('USER_EMAIL_EXISTS');
-            }
+            $this->assertUniquePortalUserIdentity($companyId, $targetUserId, $name, $email, $mobile);
 
             // Admin may change MANAGER <-> EXPERT within their own company only.
             // Portal ADMIN is intentionally immutable in this customer-facing form.
@@ -749,11 +802,13 @@ class CustomerPortalService
                     $requestedSectionId);
             }
 
-            $this->auditUser($context, 'USER_UPDATED', 'USER', $targetUserId, $targetUserId,
-                ['name' => $target['name'], 'email' => $target['email'], 'mobile' => $target['mobile']],
-                ['name' => $name, 'email' => $email, 'mobile' => $mobile],
-                $target['section_id'] !== null ? (int) $target['section_id'] : null
-            );
+            if ($name !== (string)$target['name'] || $email !== (string)$target['email'] || $mobile !== (string)$target['mobile']) {
+                $this->auditUser($context, 'USER_UPDATED', 'USER', $targetUserId, $targetUserId,
+                    ['name' => $target['name'], 'email' => $target['email'], 'mobile' => $target['mobile']],
+                    ['name' => $name, 'email' => $email, 'mobile' => $mobile],
+                    $target['section_id'] !== null ? (int) $target['section_id'] : null
+                );
+            }
             $this->conn->commit();
         } catch (Throwable $e) {
             $this->conn->rollback();
@@ -816,13 +871,14 @@ class CustomerPortalService
             $stmt->bind_param('si', $status, $targetUserId);
             $stmt->execute();
             $stmt->close();
-            $stmt = $this->conn->prepare("UPDATE iweb_customer_portal_user_profiles SET is_active = ?, updated_by = ? WHERE user_id = ?");
-            $stmt->bind_param('iii', $profileActive, $actorId, $targetUserId);
+            $stmt = $this->conn->prepare("UPDATE iweb_customer_portal_user_profiles SET is_active = ?, updated_by = ? WHERE user_id = ? AND company_id = ?");
+            $companyId = (int)$context['company_id'];
+            $stmt->bind_param('iiii', $profileActive, $actorId, $targetUserId, $companyId);
             $stmt->execute();
             $stmt->close();
             $this->auditUser($context, $active ? 'USER_ACTIVATED' : 'USER_DEACTIVATED', 'USER', $targetUserId, $targetUserId,
-                ['status' => $target['status'], 'profile_active' => (int) $target['profile_active']],
-                ['status' => $status, 'profile_active' => $profileActive],
+                ['name' => $target['name'], 'email' => $target['email'], 'status' => $target['status'], 'profile_active' => (int) $target['profile_active']],
+                ['name' => $target['name'], 'email' => $target['email'], 'status' => $status, 'profile_active' => $profileActive],
                 $target['section_id'] !== null ? (int) $target['section_id'] : null
             );
             $this->conn->commit();

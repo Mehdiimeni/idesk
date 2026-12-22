@@ -101,7 +101,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
 
     $title = $_POST['ticket_title'];
-    $description = $_POST['ticket_description'];
+    require_once dirname(__DIR__, 2) . '/lib/ticket_rich_description.php';
+    $rawDescription = isset($_POST['ticket_description']) ? (string) $_POST['ticket_description'] : '';
+    if (trim(strip_tags($rawDescription)) === '') {
+        header('Location: ./tickets?add=r');
+        exit;
+    }
+    $description = IWEB_TICKET_RICH_MARKER . iwebSanitizeTicketRichHtml($rawDescription);
     $type_id = $_POST['type_id'];
     $company_id = $_POST['company_id'];
     $indicator_number = $_POST['indicator_number'];
